@@ -1,0 +1,339 @@
+PROJECT
+Self-Correcting MCP-Based BI Analyst with Embedded Tableau
+
+PROJECT GOAL
+Build a chat-based business intelligence assistant. A user asks a question about business data. The system interprets the request using approved business definitions, generates one or more SQL queries, validates them through a guarded MCP data service, and returns read-only results. The chat can display a published Tableau view with matching filters.
+
+The AI model must never receive database credentials or connect directly to PostgreSQL. The MCP data service is the only component allowed to execute agent-generated SQL. PostgreSQL permissions and application validation must both enforce the read-only policy.
+
+The product should demonstrate agentic behavior through bounded planning, validation feedback, SQL repair, follow-up handling, and clear stopping conditions. It must show what metric and period were used, and keep the final answer tied to returned data.
+
+SCOPE FOR THIS BUILD
+- One synthetic sales dataset.
+- Initial metrics: gross sales and net sales.
+- Initial dimensions: month and product category.
+- One published Tableau workbook with a monthly net sales view.
+- A chat flow for questions, answers, clarification, and Tableau visualization.
+- A bounded repair loop for recoverable SQL errors.
+- A small evaluation set for conference demonstration.
+- Free-tier or local model support through configuration.
+
+Use synthetic data for the conference demo. Do not send real, private, or customer data to a free hosted model API.
+
+OUT OF SCOPE
+- Multiple customer databases or arbitrary database onboarding.
+- AI-generated Python execution or custom code sandboxes.
+- User-created Tableau workbooks.
+- General database administration, writes, or data modification.
+- Additional dashboard platforms.
+- Production multi-tenant access control unless the existing application already provides it.
+
+TECH STACK
+- Python 3.12
+- FastAPI for the application API
+- Pydantic v2 for request, result, and event contracts
+- LangGraph StateGraph for workflow orchestration
+- Official MCP Python SDK for the private data service
+- PostgreSQL for the analytics database
+- SQLGlot for SQL parsing and policy inspection
+- Psycopg 3 for PostgreSQL connections
+- React and TypeScript for the chat UI
+- Tableau Embedding API v3 for embedded views
+- Gemini 3.8 Flash as the configured hosted free-tier model for synthetic data
+- Ollama with Qwen3.5 9B as a local model option
+- Pytest for backend and integration tests
+- Docker Compose for local application, MCP service, and PostgreSQL development
+
+Keep model selection configurable. Do not hard-code a provider or model into the business logic. Store API keys and Tableau signing credentials in environment secrets. Never expose them to the browser.
+
+SYSTEM COMPONENTS
+1. React chat frontend
+2. FastAPI analysis API and LangGraph workflow
+3. LLM provider adapter
+4. Private MCP data service
+5. PostgreSQL analytics schema with read-only application role
+6. Tableau workbook and embed session integration
+
+TRUST AND DATA RULES
+- The model drafts an analysis plan and SQL. It does not connect to PostgreSQL.
+- The FastAPI/LangGraph application asks the MCP service to validate and execute each query.
+- The MCP service must independently enforce policy every time it executes a query. Calling validate_sql first must not be required for execution safety.
+- Use a dedicated PostgreSQL role with SELECT permissions only on approved analytics views.
+- Execute in read-only transactions and set a statement timeout.
+- Accept one SQL statement per request.
+- Parse the full SQL structure. Permit only approved read queries over approved views.
+- Reject writes, DDL, multiple statements, disallowed functions, unapproved relations, and unauthorized columns.
+- Bind values as parameters. Do not interpolate user text into SQL.
+- Initial defaults: 5-second statement timeout and 200-row response limit. Make both configurable.
+- Return structured errors. Mark whether an error is eligible for repair.
+- Policy denials are terminal. Do not send denial details that reveal database internals to the model.
+- Enforce permissions for Tableau independently. The embed token must be short-lived and generated server-side.
+- Only allow known Tableau workbook/view mappings and approved, typed filters.
+- A Tableau filter controls presentation. It is not an authorization check.
+- Use synthetic data with the free hosted model. Do not send private data to the free tier.
+
+INITIAL DATA CONTRACT
+Create an approved analytics view named analytics.sales_daily with one row per business date and product category.
+
+Required columns:
+- business_date
+- category
+- gross_sales
+- refund_amount
+- net_sales
+
+Initial metric definitions:
+- gross_sales: sum of completed sale amounts using the approved business date and currency.
+- net_sales: gross_sales minus refunds according to the agreed refund date rule.
+- Document the reporting timezone, currency, row grain, cancellation handling, and refund handling.
+- Define whether “sales” means gross sales or net sales. Ask the user to clarify when the wording is ambiguous.
+
+Seed the fixture with sales, a cancelled order, a refund, and a transaction on a later date outside the reporting range. Create reference SQL and fixed expected results for two months so developers can compare API and Tableau results.
+
+API AND MCP CONTRACTS
+
+MCP service at private /mcp endpoint
+
+Resources:
+- db://schema/catalog
+  Return approved view names, columns, types, row grain, and supported groupings.
+- db://glossary/metrics
+  Return metric IDs, aliases, formulas, date rules, currency, and allowed groupings.
+
+Tools:
+- validate_sql(sql, parameters)
+  Return valid=true or a typed validation error. Parse the complete statement, check its structure and approved relations, and ask PostgreSQL to verify the plan.
+- execute_query(sql, parameters)
+  Repeat all policy checks, execute under the restricted role, and return:
+  {
+    "columns": [],
+    "rows": [],
+    "returned_row_count": 0,
+    "truncated": false
+  }
+
+Use stable error codes:
+- UNKNOWN_COLUMN
+- INVALID_QUERY
+- POLICY_DENIED
+- QUERY_TIMEOUT
+- RESULT_LIMIT
+- DATA_SOURCE_UNAVAILABLE
+
+Each error must include a safe user-facing summary and a boolean indicating whether SQL repair is allowed.
+
+Public FastAPI API
+
+1. POST /v1/analyses
+Request:
+{
+  "message": "What were net sales in October and November 2026?",
+  "conversation_id": null,
+  "visualization": "auto"
+}
+
+Return HTTP 202:
+{
+  "analysis_id": "id",
+  "conversation_id": "id",
+  "status": "queued"
+}
+
+Use the same endpoint for follow-up questions and clarification replies. Preserve the conversation ID.
+
+2. GET /v1/analyses/{analysis_id}
+Return:
+{
+  "analysis_id": "id",
+  "conversation_id": "id",
+  "status": "completed",
+  "answer": "text",
+  "resolved_context": {
+    "metric_id": "net_sales",
+    "start_date": "2026-10-01",
+    "end_date_exclusive": "2026-12-01",
+    "group_by": ["month"],
+    "currency": "INR"
+  },
+  "result": {
+    "columns": [],
+    "rows": [],
+    "truncated": false
+  },
+  "visualization": {
+    "status": "available",
+    "view_key": "monthly_net_sales",
+    "filters": {}
+  },
+  "trace": []
+}
+
+Terminal statuses:
+- completed
+- needs_clarification
+- unsupported
+- blocked
+- failed
+
+3. GET /v1/analyses/{analysis_id}/events
+Stream progress as server-sent events. Include event IDs or sequence numbers so the frontend can reconnect. Events should describe user-meaningful steps such as context resolved, query validated, query executed, repair attempted, or visualization ready.
+
+4. POST /v1/analyses/{analysis_id}/visualization-session
+Check access to the analysis, resolve the approved Tableau view and filters server-side, and return:
+{
+  "view_url": "approved Tableau URL",
+  "embed_token": "short-lived token",
+  "filters": {}
+}
+
+Do not accept an arbitrary Tableau URL, workbook name, field name, or untyped filter from the browser.
+
+WORKFLOW STEPS
+1. Receive the user message and create an analysis run.
+2. Classify it as a data question, chart follow-up, product help question, clarification reply, or unsupported request.
+3. For a help question, answer from product documentation without invoking SQL tools.
+4. For a data question, load only relevant schema and metric definitions.
+5. Resolve metric, date range, currency, grouping, and filters. Ask a focused clarification question if a business choice changes the answer.
+6. Ask the model for a typed plan containing one or more query drafts. Each draft has a purpose, parameterized SQL, parameters, and expected output columns.
+7. Validate each draft through MCP.
+8. On a repairable error, give the sanitized error to the model and allow a revised draft. Use at most two repairs per query. Revalidate every revised draft.
+9. Stop immediately on a policy denial. Also stop when the retry or overall run budget is exhausted.
+10. Execute validated queries through MCP.
+11. Check result columns and types against the plan. Derive all displayed totals and comparisons from returned rows.
+12. Store the analysis context and result so a chart follow-up can reuse them.
+13. Resolve an approved Tableau view and typed filters for a visualization request.
+14. Return the answer, result table, metric/date context, trace, and visualization availability.
+
+FOLLOW-UP BEHAVIOR
+If the user asks “Graph those two months” after a successful two-month sales answer:
+- Reuse the prior analysis and result when the requested grouping is already present.
+- Do not make another agent SQL tool call in this case.
+- Request a Tableau embed session for the approved monthly net sales view.
+- Apply the same dates, metric, currency, and filters as the answer.
+- Show the existing values in the chat alongside the Tableau view.
+
+A chart follow-up may trigger a new analysis only when the stored result does not contain the requested data. The new query must go through the same MCP validation and execution path.
+
+DEVELOPER TASK OWNERS AND ACCEPTANCE CRITERIA
+
+Developer 1 — Issue #1: Semantic Layer & Schema Management
+Own the PostgreSQL analytics view, seed data, metric definitions, schema catalogue, and reference SQL.
+Deliver:
+- analytics.sales_daily view and migration/seed scripts.
+- Versioned metric definitions for gross_sales and net_sales.
+- Schema catalogue and metric glossary content for the MCP resources.
+- Documented row grain, currency, timezone, date rules, refund rules, and allowed groupings.
+- Expected output fixture for the initial two-month scenario.
+Done when:
+- Reference SQL returns the fixed expected monthly results.
+- Cancelled orders and refunds follow the documented rules.
+- Developer 4 can build a Tableau view with matching totals from the same approved source.
+
+Developer 2 — Issue #2: SQL Generation Agent
+Own natural-language resolution to typed query plans and repair drafts.
+Implement:
+- plan_queries(intent, context) -> QueryPlan
+- repair_query(draft, safe_error, context) -> QueryDraft
+A QueryDraft must contain purpose, parameterized SQL, parameters, and expected output columns.
+Done when:
+- The initial two-month question produces one grouped query with inclusive start date and exclusive end date.
+- Multi-part questions produce an explicit bounded list of query drafts.
+- A repairable invalid-column error produces a revised draft.
+- Ambiguous metric requests ask for clarification instead of silently choosing.
+- Generated SQL always goes through Developer 3’s MCP validation and execution tools.
+
+Developer 3 — Issue #3: Backend & SQL Validation
+Own PostgreSQL safety and the private MCP data service.
+Implement:
+- MCP resources for the schema catalogue and metric glossary.
+- validate_sql and execute_query tools with typed response models.
+- SQLGlot structural validation and PostgreSQL plan checking.
+- Dedicated restricted PostgreSQL role, read-only transactions, timeout, and result cap.
+- Stable error codes and safe error messages.
+Done when:
+- A valid query returns rows matching the reference result.
+- Write statements, multiple statements, unauthorized relations, and unauthorized functions are denied.
+- execute_query applies policy checks even if validate_sql was never called.
+- Timeout and truncation behavior are distinct and correctly represented.
+- Query parameters are bound through Psycopg.
+
+Developer 4 — Issue #4: Tableau Visualization
+Own the Tableau workbook and embed-session service logic.
+Implement:
+- Published Tableau workbook with a monthly net sales view.
+- Approved mapping from metric and grouping to a view_key.
+- resolve_view(intent, result_metadata) -> view_key and typed filters.
+- TableauEmbedService.create_embed_session(analysis, user) for the FastAPI visualization-session route.
+- Server-side connected-app or approved authentication setup, token expiry, and domain restrictions.
+Done when:
+- October and November filters display the same totals as the backend fixture.
+- Only configured views and approved fields can be embedded.
+- Embed credentials are short-lived and never sent to application logs.
+- Unsupported chart requests return visualization status "unsupported" while preserving the result table.
+- A user who cannot access an analysis cannot get its Tableau embed session.
+
+Developer 5 — Issue #5: MCP Integration & LangGraph Orchestration
+Own FastAPI analysis endpoints, graph state, transitions, event stream, and integration of Developers 1–4.
+Implement:
+- POST /v1/analyses
+- GET /v1/analyses/{analysis_id}
+- GET /v1/analyses/{analysis_id}/events
+- POST /v1/analyses/{analysis_id}/visualization-session route, calling Developer 4’s TableauEmbedService.
+- LangGraph nodes for classification, context loading, planning, validation/execution, repair, answer generation, and visualization resolution.
+- Persist enough run state for clarification and chart follow-ups.
+- Trace events with run ID, node/action, duration, attempt number, status, and safe error code.
+Done when:
+- A valid query reaches MCP and returns a completed analysis.
+- A repairable error is retried within the cap and the result completes.
+- A policy denial stops without execution.
+- A help question completes without SQL calls.
+- A chart follow-up reuses prior results when possible.
+- Partial failures in multi-query plans are identified clearly.
+- Repeated identical failed SQL stops instead of consuming the full retry budget.
+
+Developer 6 — Issue #6: Frontend & Dashboard
+Own the React chat and Tableau rendering.
+Implement:
+- Question input and conversation history.
+- Progress display using the analysis event stream.
+- Answer, currency, period, metric definition, and result table.
+- Expandable SQL and execution trace panel with sensitive values redacted.
+- Clarification interaction in the same conversation.
+- Tableau Embedding API v3 rendering using the visualization-session endpoint.
+- Loading, error, unsupported view, and retry/reopen states.
+Done when:
+- The user can ask the initial sales question and then request a graph.
+- The embedded Tableau view uses the backend’s resolved filters.
+- The answer and table remain understandable when Tableau is unavailable.
+- Refreshing a completed analysis reopens its result through the GET endpoint.
+- Secrets and signing credentials never appear in browser code.
+
+SHARED INTEGRATION ORDER
+1. Developer 1 publishes the schema, metric definitions, seed fixture, and reference totals.
+2. Developer 5 publishes example request and response payloads for the public API.
+3. Developer 2 develops against the agreed schema and response contracts.
+4. Developer 3 implements MCP validation and execution against the reference query.
+5. Developer 5 wires the planner to MCP and completes the LangGraph paths.
+6. Developer 4 publishes and verifies the Tableau workbook and embed service.
+7. Developer 6 connects the chat to the API and renders the Tableau view.
+8. All developers run the shared acceptance scenario from the same fixture.
+
+CONFERENCE DEMONSTRATION
+Demonstrate:
+1. A monthly sales question answered with metric, dates, values, and SQL.
+2. A follow-up request that embeds Tableau with matching month filters.
+3. One labelled repair case where validation catches a bad draft, the agent repairs it, and a correct answer is returned.
+4. One prohibited write request that is blocked before database execution.
+
+Maintain a golden evaluation set of 20–30 synthetic questions. Include basic aggregations, date ranges, groupings, joins if supported, ambiguous wording, unanswerable requests, and prohibited operations. Compare query results to reference SQL. Track answer correctness, repair recovery, correct clarification/block behavior, average model calls, and latency.
+
+IMPLEMENTATION RULES FOR ALL DEVELOPERS
+- Agree on Pydantic contracts before integrating modules.
+- Do not bypass MCP for SQL execution.
+- Do not treat an LLM-generated SQL string as trusted.
+- Do not calculate business totals from model prose.
+- Do not invent metric formulas when the glossary lacks a definition.
+- Do not expose secrets, raw stack traces, or database internals to the user.
+- Keep the first release limited to the synthetic sales dataset and published Tableau view.
+- Add tests for each issue’s acceptance criteria and one end-to-end integration scenario.
+- Keep model IDs, timeout, row cap, retry cap, and Tableau view mappings configurable.

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Self-Correcting MCP BI Analyst</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <h1>MCP-Based BI Analyst</h1>
+        <p class="subtitle">Read-only analytics with guarded MCP SQL &amp; Tableau Embedding API v3</p>
+      </div>
+      <span id="healthBadge" class="badge badge-muted">Checking service...</span>
+    </header>
+
+    <section class="card">
+      <form id="questionForm" class="ask-form">
+        <label for="questionInput" class="sr-only">Analytics question</label>
+        <input
+          id="questionInput"
+          type="text"
+          maxlength="1000"
+          placeholder="What were net sales in October and November 2026?"
+          value="What were net sales in October and November 2026?"
+          required
+        />
+        <button id="submitBtn" type="submit">Analyze</button>
+      </form>
+      <p id="requestError" class="alert alert-error hidden" role="alert"></p>
+    </section>
+
+    <section id="analysisSection" class="card hidden" aria-live="polite">
+      <div class="section-header">
+        <div class="meta-row">
+          <span id="statusBadge" class="badge">completed</span>
+          <span class="meta-pill">Analysis ID: <code id="analysisIdValue">-</code></span>
+          <span class="meta-pill">Metric: <code id="metricValue">-</code></span>
+          <span class="meta-pill">Period: <code id="periodValue">-</code></span>
+        </div>
+        <button id="viewTableauBtn" type="button" class="btn-secondary hidden">
+          View in Tableau
+        </button>
+      </div>
+
+      <div class="answer-box">
+        <h2>Answer</h2>
+        <p id="answerText">-</p>
+      </div>
+
+      <div id="tableContainer" class="table-wrap hidden">
+        <div class="table-header">
+          <h3>Returned Rows</h3>
+          <span id="rowCountText" class="muted"></span>
+        </div>
+        <table id="resultTable">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <details id="sqlTraceDetails" class="details-panel">
+        <summary>SQL &amp; Execution Trace</summary>
+        <div class="details-body">
+          <div class="sql-block">
+            <h4>SQL Draft</h4>
+            <pre id="sqlDraftPre">-</pre>
+          </div>
+          <div class="sql-block">
+            <h4>Executed SQL</h4>
+            <pre id="executedSqlPre">-</pre>
+          </div>
+          <div class="sql-block">
+            <h4>Parameters</h4>
+            <pre id="parametersPre">{}</pre>
+          </div>
+          <div class="sql-block">
+            <h4>Trace</h4>
+            <ol id="traceList" class="trace-list"></ol>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section id="tableauSection" class="card hidden" aria-live="polite">
+      <div class="section-header">
+        <div>
+          <h2>Tableau Visualization</h2>
+          <p id="tableauMeta" class="muted"></p>
+        </div>
+        <div class="viz-actions">
+          <span id="vizStateBadge" class="badge badge-muted">idle</span>
+          <button id="retryTableauBtn" type="button" class="btn-secondary hidden">
+            Retry Tableau
+          </button>
+        </div>
+      </div>
+      <p id="tableauStatusMessage" class="alert hidden"></p>
+      <div id="tableauContainer" class="tableau-mount"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

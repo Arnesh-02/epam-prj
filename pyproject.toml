@@ -1,0 +1,9 @@
+[project]
+name = "bi-analyst"
+version = "0.1.0"
+description = "Phase 1 foundation for Self-Correcting MCP-Based BI Analyst"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
